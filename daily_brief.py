@@ -1,5 +1,8 @@
 import json, urllib.request, datetime as dt, io, zipfile, warnings
 import pandas as pd
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import datafix as DF  # Yahoo 일봉 공백을 Nasdaq 등으로 채움 (2026-12-16)
 warnings.filterwarnings("ignore")
 H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 def raw(u, t=60): return urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=t).read()
@@ -11,8 +14,9 @@ def yahoo(sym, rng="2y"):
             r = j(f"https://{h}.finance.yahoo.com/v8/finance/chart/{sym}?range={rng}&interval=1d")["chart"]["result"][0]
             q = r["indicators"]["quote"][0]
             idx = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert("America/New_York").tz_localize(None).normalize()
-            df = pd.DataFrame({k: q[k] for k in ["open", "high", "low", "close", "volume"]}, index=idx).dropna(subset=["close"])
-            return df[~df.index.duplicated(keep="last")]
+            df = pd.DataFrame({k: q[k] for k in ["open", "high", "low", "close", "volume"]}, index=idx)
+            df = df[~df.index.duplicated(keep="last")].dropna(subset=["close"])
+            return DF.fix_df(df, sym)  # 기대 거래일 뒤 행 제거 + 빈 날은 Nasdaq(없으면 Yahoo 5분봉)으로 채움
         except Exception:
             continue
     return None
@@ -36,7 +40,8 @@ for s in ["QQQ", "QLD", "TQQQ"]:
         print(f"[{s}] 데이터 못 구함 (Yahoo 실패)"); continue
     nq = nasdaq(s); D[s] = df
     c = df.close; last = c.index[-1]; p = c.iloc[-1]
-    if not nq: chk = "백업 없음(Nasdaq 실패)"
+    if (s, str(last.date())) in [(a, b) for a, b, _ in DF.LOG]: chk = "Yahoo 종가 비어 대체값 사용(" + [c for a, b, c in DF.LOG if a == s and b == str(last.date())][0] + ")"
+    elif not nq: chk = "백업 없음(Nasdaq 실패)"
     elif last not in nq: chk = "날짜 불일치(Nasdaq에 해당일 없음)"
     else:
         diff = abs(nq[last][0] / p - 1) * 100
@@ -129,7 +134,7 @@ except Exception as e:
 import numpy as np, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regime as RG
-SNAP = {"버전": "brief-v2.1 / regime-v1.1 / risk-logit-v1", "기준일": str(R[next(iter(R))]["last"].date()) if R else None,
+SNAP = {"버전": "brief-v2.2 / regime-v1.1 / risk-logit-v1", "기준일": str(R[next(iter(R))]["last"].date()) if R else None,
         "종목": {s: {k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else str(v)) for k, v in r.items()} for s, r in R.items()},
         "맥락": CTX}
 def fwd_min(s, n):  # 앞으로 n거래일 중 최저 종가 / 오늘 - 1 (n일이 다 지나야 값이 생김)
@@ -238,7 +243,8 @@ try:
     except Exception: nb = None
     c = b.close; last = c.index[-1]; p = c.iloc[-1]; p_b = p
     b_vol = c.pct_change().iloc[-60:].std() * np.sqrt(252); b_band = 0.5 * b_vol * np.sqrt(10 / 252)
-    if not nb: chk = "백업 없음(Nasdaq 실패)"
+    if ("BMNR", str(last.date())) in [(a, b) for a, b, _ in DF.LOG]: chk = "Yahoo 종가 비어 대체값 사용"
+    elif not nb: chk = "백업 없음(Nasdaq 실패)"
     elif last not in nb: chk = "날짜 불일치"
     else:
         df_ = abs(nb[last]/p-1)*100; chk = f"OK(차이 {df_:.2f}%)" if df_ <= 0.5 else f"불일치({df_:.2f}%) - 판정 보류"
@@ -368,4 +374,12 @@ try:
 except Exception as e:
     print(" 가속도 계산 실패:", type(e).__name__, e)
 
+# 데이터 점검: 기대 거래일 값이 Yahoo에 없어서 다른 곳으로 채운 것과, 끝내 못 채운 것
+SNAP["데이터"] = DF.report()
+print("\n[데이터 점검 - 기대 거래일(가장 최근에 끝난 정규장) " + SNAP["데이터"]["기대거래일"] + "]")
+print(" 대체: " + ("; ".join(SNAP["데이터"]["대체"]) or "없음 (모두 Yahoo 일봉)"))
+print(" 누락: " + ("; ".join(SNAP["데이터"]["누락"]) or "없음"))
+if R and str(R["QQQ"]["last"].date()) != SNAP["데이터"]["기대거래일"]:
+    print(" ⚠ QQQ 기준일 " + str(R["QQQ"]["last"].date()) + " ≠ 기대 거래일 → 하루 전 데이터로 판정하면 안 됨. 브리프 맨 위에 '기준일 데이터 없음'으로 표시")
+    SNAP["데이터"]["QQQ기준일불일치"] = True
 print("\nSNAPSHOT_JSON: " + json.dumps(SNAP, ensure_ascii=False, default=lambda o: round(float(o), 4) if isinstance(o, (np.floating, np.integer)) else str(o)))

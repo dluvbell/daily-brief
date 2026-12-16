@@ -1,5 +1,7 @@
-import json, sys, urllib.request, argparse
+import json, sys, os, urllib.request, argparse
 import pandas as pd
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import datafix as DF  # Yahoo 일봉 공백 메우기 (2026-12-16)
 H = {"User-Agent": "Mozilla/5.0"}
 g = lambda u: json.load(urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=30))
 
@@ -15,9 +17,12 @@ a = ap.parse_args()
 
 # BMNR 마지막 정규장 종가
 r = g("https://query1.finance.yahoo.com/v8/finance/chart/BMNR?range=10d&interval=1d")["chart"]["result"][0]
-idx = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert("America/New_York")
-bc = pd.Series(r["indicators"]["quote"][0]["close"], index=idx).dropna()
-price = bc.iloc[-1]; day = bc.index[-1].normalize()
+idx = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert("America/New_York").tz_localize(None).normalize()
+bc = pd.Series(r["indicators"]["quote"][0]["close"], index=idx); bc = bc[~bc.index.duplicated(keep="last")].dropna()
+bc = DF.fix_series(bc, "BMNR")  # 마지막 거래일 종가가 Yahoo에 비어 있으면 Nasdaq 값으로
+price = bc.iloc[-1]; day = bc.index[-1].tz_localize("America/New_York")
+if DF.LOG: print("[데이터] " + "; ".join(f"{a} {b} ← {c}" for a, b, c in DF.LOG))
+if DF.MISSING: print("[데이터] 누락: " + "; ".join(f"{a} {b}" for a, b in DF.MISSING) + " → 하루 전 종가로 계산됨, mNAV '기준일 불일치' 표시")
 t16 = day + pd.Timedelta(hours=15)  # 15:00~16:00 1시간봉의 종가 = 16:00 ET
 
 def at16(sym):

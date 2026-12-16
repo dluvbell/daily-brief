@@ -1,6 +1,7 @@
 # 국면 판정 규칙 (v1, 2026-11-21 고정). 문턱은 결과를 보기 전에 정한 둥근 숫자이며, 바꾸면 버전을 올리고 채점을 새로 시작한다.
 import json, urllib.request
 import numpy as np, pandas as pd
+import datafix as DF  # Yahoo 일봉 공백 메우기 (2026-12-16, 규칙·문턱 변경 없음)
 
 H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 VERSION = "v1.1"  # v1.1(2026-11-21): 버그 수정만 - USDJPY 날짜 하루 미래 혼입 제거, 주봉 RSI 2주 지연 제거. 문턱 변경 없음
@@ -17,8 +18,9 @@ def yfull(sym, adj=True, utc_date=False):
             c = None
             if adj: c = (r["indicators"].get("adjclose") or [{}])[0].get("adjclose")
             c = c or r["indicators"]["quote"][0]["close"]
-            s = pd.Series(c, index=i, dtype="float64").dropna()
-            return s[~s.index.duplicated(keep="last")]
+            s = pd.Series(c, index=i, dtype="float64")
+            s = s[~s.index.duplicated(keep="last")].dropna()
+            return s if utc_date else DF.fix_series(s, sym)
         except Exception:
             continue
     return None
