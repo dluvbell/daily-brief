@@ -45,6 +45,12 @@ def week():
         x, y = s[s.index <= ref].iloc[-1], s[s.index <= last].iloc[-1]
         out.append(f"{nm} {x:,.2f} → {y:,.2f} ({(y/x-1)*100:+.1f}%)")
     print(" 주간 등락: " + " | ".join(out))
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()  # 주말 포함: 암호화폐는 매일 거래 (UTC 일봉, 끝난 날만)
+    for nm, sym in (("ETH", "ETH-USD"), ("BTC", "BTC-USD")):
+        c = RG.yfull(sym, adj=False, utc_date=True)
+        if c is None: print(f" {nm} 요일별: 못 받음"); continue
+        c = c[c.index < now]; ch = (c.pct_change() * 100).iloc[-7:]
+        print(f" {nm} 요일별(주말 포함, UTC): " + " | ".join(f"{i:%m-%d}({'월화수목금토일'[i.dayofweek]}) {v:+.1f}%" for i, v in ch.items()))
     print(" [데이터 점검]", DF.report())
 
 if __name__ == "__main__":
