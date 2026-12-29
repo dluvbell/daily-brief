@@ -2,7 +2,7 @@ import json, urllib.request, datetime as dt, io, zipfile, warnings
 import pandas as pd
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import datafix as DF  # Yahoo 일봉 공백을 Nasdaq 등으로 채움 (2026-12-16)
+import datafix as DF  # Yahoo 일봉 공백을 구글 시세 등으로 채움 (2026-12-16, 구글 교체 2026-12-29)
 warnings.filterwarnings("ignore")
 H = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
 def raw(u, t=60): return urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=t).read()
@@ -16,18 +16,14 @@ def yahoo(sym, rng="2y"):
             idx = pd.to_datetime(r["timestamp"], unit="s", utc=True).tz_convert("America/New_York").tz_localize(None).normalize()
             df = pd.DataFrame({k: q[k] for k in ["open", "high", "low", "close", "volume"]}, index=idx)
             df = df[~df.index.duplicated(keep="last")].dropna(subset=["close"])
-            return DF.fix_df(df, sym)  # 기대 거래일 뒤 행 제거 + 빈 날은 Nasdaq(없으면 Yahoo 5분봉)으로 채움
+            return DF.fix_df(df, sym)  # 기대 거래일 뒤 행 제거 + 빈 날은 구글 시세(없으면 Yahoo 5분봉)으로 채움
         except Exception:
             continue
     return None
 
-def nasdaq(sym):
-    try:
-        t = dt.date.today(); f = t - dt.timedelta(days=14)
-        rows = j(f"https://api.nasdaq.com/api/quote/{sym}/historical?assetclass=etf&fromdate={f}&limit=15&todate={t}")["data"]["tradesTable"]["rows"]
-        return {pd.to_datetime(r["date"]).normalize(): (float(r["close"].replace("$", "").replace(",", "")), int(r["volume"].replace(",", ""))) for r in rows}
-    except Exception:
-        return None
+def google_close(sym):
+    g = DF.google(sym)
+    return None if g is None else g.close.to_dict()
 
 def rsi(s, n=14):
     d = s.diff(); g = d.clip(lower=0).ewm(alpha=1/n, adjust=False).mean(); l = (-d.clip(upper=0)).ewm(alpha=1/n, adjust=False).mean()
@@ -38,18 +34,18 @@ for s in ["QQQ", "QLD", "TQQQ"]:
     df = yahoo(s)
     if df is None:
         print(f"[{s}] 데이터 못 구함 (Yahoo 실패)"); continue
-    nq = nasdaq(s); D[s] = df
+    gc = google_close(s); D[s] = df
     c = df.close; last = c.index[-1]; p = c.iloc[-1]
     if (s, str(last.date())) in [(a, b) for a, b, _ in DF.LOG]: chk = "Yahoo 종가 비어 대체값 사용(" + [c for a, b, c in DF.LOG if a == s and b == str(last.date())][0] + ")"
-    elif not nq: chk = "백업 없음(Nasdaq 실패)"
-    elif last not in nq: chk = "날짜 불일치(Nasdaq에 해당일 없음)"
+    elif not gc: chk = "백업 없음(구글 시세 못 읽음)"
+    elif last not in gc: chk = "교차검증 못 함(구글 시세에 해당일 없음)"
     else:
-        diff = abs(nq[last][0] / p - 1) * 100
+        diff = abs(gc[last] / p - 1) * 100
         chk = f"OK(차이 {diff:.2f}%)" if diff <= 0.5 else f"불일치({diff:.2f}%) - 판정 보류"
     w = c.resample("W-FRI").last().dropna()
     prior = df.iloc[-21:-1]; r6 = df.iloc[-127:-1]
     ma50 = c.rolling(50).mean().iloc[-1]; ma200 = c.rolling(200).mean().iloc[-1]
-    vol = nq[last][1] if nq and last in nq else df.volume.iloc[-1]
+    vol = df.volume.iloc[-1]
     rng = df.high.iloc[-1] - df.low.iloc[-1]
     res = sorted(x for x in [ma50, ma200, prior.high.max(), r6.high.max()] if x > p)
     R[s] = dict(last=last, p=p, prev=c.iloc[-2], chg=c.pct_change().iloc[-1]*100,
@@ -70,7 +66,7 @@ def verdict(r):
 
 if R:
     k0 = next(iter(R))
-    print(f"=== 출처: Yahoo Finance 일봉(query1/2), 교차검증 Nasdaq API | 기준: {R[k0]['last'].date()} 정규장 종가(ET 16:00) ===")
+    print(f"=== 출처: Yahoo Finance 일봉(query1/2), 교차검증 구글 시세 | 기준: {R[k0]['last'].date()} 정규장 종가(ET 16:00) ===")
 for s, r in R.items():
     print(f"\n[{s}] 종가 {r['p']:.2f} ({r['chg']:+.2f}%) | 교차검증 {r['chk']}")
     print(f" 수익률 5일 {r['r5']:+.1f}% / 1M {r['r1']:+.1f}% / 3M {r['r3']:+.1f}% / 6M {r['r6']:+.1f}% / YTD {r['ytd']:+.1f}%")
@@ -134,7 +130,7 @@ except Exception as e:
 import numpy as np, sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import regime as RG
-SNAP = {"버전": "brief-v2.2 / regime-v1.1 / risk-logit-v1", "기준일": str(R[next(iter(R))]["last"].date()) if R else None,
+SNAP = {"버전": "brief-v2.3 / regime-v1.1 / risk-logit-v1", "기준일": str(R[next(iter(R))]["last"].date()) if R else None,
         "종목": {s: {k: (round(float(v), 4) if isinstance(v, (int, float, np.floating)) else str(v)) for k, v in r.items()} for s, r in R.items()},
         "맥락": CTX}
 def fwd_min(s, n):  # 앞으로 n거래일 중 최저 종가 / 오늘 - 1 (n일이 다 지나야 값이 생김)
@@ -236,16 +232,12 @@ try:
         if s.index[-1] >= pd.Timestamp.now(tz="UTC").tz_localize(None).normalize(): s = s.iloc[:-1]  # 아직 끝나지 않은 UTC 당일봉 제외
         return s
     b = yahoo("BMNR", "2y"); ec = crypto("ETH-USD"); btc = crypto("BTC-USD", "range=1mo")
-    try:
-        t = dt.date.today(); f = t - dt.timedelta(days=14)
-        rows = j(f"https://api.nasdaq.com/api/quote/BMNR/historical?assetclass=stocks&fromdate={f}&limit=15&todate={t}")["data"]["tradesTable"]["rows"]
-        nb = {pd.to_datetime(r["date"]).normalize(): float(r["close"].replace("$", "").replace(",", "")) for r in rows}
-    except Exception: nb = None
+    nb = google_close("BMNR")
     c = b.close; last = c.index[-1]; p = c.iloc[-1]; p_b = p
     b_vol = c.pct_change().iloc[-60:].std() * np.sqrt(252); b_band = 0.5 * b_vol * np.sqrt(10 / 252)
     if ("BMNR", str(last.date())) in [(a, b) for a, b, _ in DF.LOG]: chk = "Yahoo 종가 비어 대체값 사용"
-    elif not nb: chk = "백업 없음(Nasdaq 실패)"
-    elif last not in nb: chk = "날짜 불일치"
+    elif not nb: chk = "백업 없음(구글 시세 못 읽음)"
+    elif last not in nb: chk = "교차검증 못 함(구글 시세에 해당일 없음)"
     else:
         df_ = abs(nb[last]/p-1)*100; chk = f"OK(차이 {df_:.2f}%)" if df_ <= 0.5 else f"불일치({df_:.2f}%) - 판정 보류"
     rt = lambda s, n: (s.iloc[-1]/s.iloc[-1-n]-1)*100 if len(s) > n else float("nan")
@@ -377,6 +369,7 @@ except Exception as e:
 # 데이터 점검: 기대 거래일 값이 Yahoo에 없어서 다른 곳으로 채운 것과, 끝내 못 채운 것
 SNAP["데이터"] = DF.report()
 print("\n[데이터 점검 - 기대 거래일(가장 최근에 끝난 정규장) " + SNAP["데이터"]["기대거래일"] + "]")
+print(" 구글 시세: " + SNAP["데이터"]["구글시세"])
 print(" 대체: " + ("; ".join(SNAP["데이터"]["대체"]) or "없음 (모두 Yahoo 일봉)"))
 print(" 누락: " + ("; ".join(SNAP["데이터"]["누락"]) or "없음"))
 if R and str(R["QQQ"]["last"].date()) != SNAP["데이터"]["기대거래일"]:
